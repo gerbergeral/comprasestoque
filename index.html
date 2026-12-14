@@ -302,7 +302,7 @@ const API = 'https://script.google.com/macros/s/AKfycbyfetXgIXuKpcR4kgD0pMnuPFlO
 const ATIVOS = ['Pendente','Visto','Aguardando orçamento','Em compra','Em separação','Separado','Em trânsito','Pendência na entrega'];
 const CONFIRMAVEIS = ['Visto','Aguardando orçamento','Em compra','Em separação','Separado','Em trânsito','Pendência na entrega'];
 const A_RECEBER = ['Separado','Em trânsito'];
-const S = {perfil:'', unidade:'', senha:'', d:null, aba:'', detId:'', nome:'',
+const S = {perfil:'', unidade:'', usuario:'', senha:'', d:null, aba:'', detId:'', nome:'',
   novo:{tipo:'', carrinho:[], busca:'', cat:'', fotos:[], prioridade:'Normal', obs:''}};
 const F = {meus:'andamento', grupo:'abertos', unidade:'', prio:'', busca:'', estCat:'', estBusca:'', estBaixo:false, movMes:'', movDest:'', movTipo:'', logBusca:'', logUn:'', alTipo:''};
 
@@ -376,7 +376,7 @@ function lembrarNome(n){ if (!n) return; S.nome = n; try { localStorage.setItem(
 async function chamar(acao, p, silencioso){
   if (!silencioso) { if (acao === 'login' || acao === 'dados') $('#carga p').textContent = 'Carregando…'; carga(true); }
   try {
-    const corpo = {acao, perfil:S.perfil, unidade:S.unidade, senha:S.senha};
+    const corpo = {acao, perfil:S.perfil, unidade:S.unidade, usuario:S.usuario || '', senha:S.senha};
     if (p) corpo.p = p;
     const r = await fetch(API, {method:'POST', headers:{'Content-Type':'text/plain;charset=utf-8'}, body:JSON.stringify(corpo)});
     const j = await r.json();
@@ -446,9 +446,13 @@ const fotoLink = id => `https://drive.google.com/file/d/${encodeURIComponent(id)
 // ---------- login
 // Lista de acessos aparece na hora (lista guardada no aparelho); o servidor só confirma em segundo plano
 const UNIDADES_PADRAO = ['BIGUAÇU','SERRARIA','INGLESES','KOMPRÃO','PALHOÇA'];
-function preencherAcessos(lista){
+// Gestão: cada pessoa escolhe o próprio nome e usa a própria senha (aba ACESSOS)
+function preencherAcessos(lista, gestores){
   const sel = $('#lgAcesso'), atual = sel.value;
-  sel.innerHTML = '<option value="">Escolha…</option>' + lista.map(u => `<option value="unidade|${esc(u)}">Filial ${esc(u)}</option>`).join('') + '<option value="gestao|">Gestão / Financeiro</option>';
+  const g = (gestores && gestores.length)
+    ? '<optgroup label="Gestão / Financeiro">' + gestores.map(n => `<option value="gestao||${esc(n)}">${esc(n)} — Gestão</option>`).join('') + '</optgroup>'
+    : '<option value="gestao|">Gestão / Financeiro</option>';
+  sel.innerHTML = '<option value="">Escolha…</option><optgroup label="Filiais">' + lista.map(u => `<option value="unidade|${esc(u)}">Filial ${esc(u)}</option>`).join('') + '</optgroup>' + g;
   if (atual) sel.value = atual;
 }
 const guardar = (k, v) => { try { v == null ? sessionStorage.removeItem(k) : sessionStorage.setItem(k, JSON.stringify(v)); } catch (e) {} };
@@ -464,9 +468,9 @@ function mostrarApp(){
 }
 
 async function iniciar(){
-  let lista = null;
-  try { lista = JSON.parse(localStorage.getItem('gerberUnidades') || 'null'); } catch (e) {}
-  preencherAcessos(lista || UNIDADES_PADRAO);
+  let lista = null, gestores = null;
+  try { lista = JSON.parse(localStorage.getItem('gerberUnidades') || 'null'); gestores = JSON.parse(localStorage.getItem('gerberGestores') || 'null'); } catch (e) {}
+  preencherAcessos(lista || UNIDADES_PADRAO, gestores);
   // sessão aberta: mostra na hora o que já estava na tela e atualiza por trás
   const s = lerGuardado('gerberPedidos2'), dc = lerGuardado('gerberDados2');
   if (s && dc) {
@@ -478,8 +482,8 @@ async function iniciar(){
   }
   // acorda o servidor e confirma a lista de filiais
   chamar('inicio', null, true).then(j => {
-    preencherAcessos(j.unidades);
-    try { localStorage.setItem('gerberUnidades', JSON.stringify(j.unidades)); } catch (e) {}
+    preencherAcessos(j.unidades, j.gestores);
+    try { localStorage.setItem('gerberUnidades', JSON.stringify(j.unidades)); localStorage.setItem('gerberGestores', JSON.stringify(j.gestores || [])); } catch (e) {}
   }).catch(e => { if (!lista) $('#lgErro').textContent = e.message; });
 }
 
@@ -487,7 +491,7 @@ async function entrar(silencioso){
   try {
     const j = await chamar('login', null, silencioso);
     S.d = j; S.aba = '';
-    guardar('gerberPedidos2', {perfil:S.perfil, unidade:S.unidade, senha:S.senha});
+    guardar('gerberPedidos2', {perfil:S.perfil, unidade:S.unidade, usuario:S.usuario, senha:S.senha});
     mostrarApp();
     return true;
   } catch (e) {
@@ -499,9 +503,9 @@ async function entrar(silencioso){
 
 $('#fLogin').addEventListener('submit', ev => {
   ev.preventDefault();
-  const [perfil, unidade] = $('#lgAcesso').value.split('|');
+  const [perfil, unidade, usuario] = $('#lgAcesso').value.split('|');
   if (!perfil) { $('#lgErro').textContent = 'Escolha o acesso.'; return; }
-  Object.assign(S, {perfil, unidade:unidade || '', senha:$('#lgSenha').value});
+  Object.assign(S, {perfil, unidade:unidade || '', usuario:usuario || '', senha:$('#lgSenha').value});
   $('#lgErro').textContent = '';
   entrar(false);
 });
