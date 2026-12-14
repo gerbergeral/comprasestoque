@@ -56,6 +56,8 @@ input:focus,select:focus,textarea:focus{outline:2px solid var(--pril);border-col
 .chips button{border:1px solid var(--line);background:#fff;border-radius:99px;padding:6px 12px;cursor:pointer;font-size:13px;font-family:inherit;color:var(--ink)}
 .chips button.on{background:var(--ink);color:#fff;border-color:var(--ink)}
 .chips button b{font-weight:700}
+.chips-tit{font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;color:var(--mut,#777);align-self:center;margin-right:4px;min-width:96px}
+.chips-fim{padding-top:8px;border-top:1px dashed var(--line)}
 .ped{border:1px solid var(--line);border-left:4px solid var(--line);border-radius:12px;padding:12px;margin-bottom:10px;background:#fff;cursor:pointer}
 .ped:hover{box-shadow:0 2px 10px rgba(0,0,0,.06)}
 .ped.urg{border-left-color:#dc2626}
@@ -321,9 +323,12 @@ const mesDe = s => String(s || '').slice(0,7);
 const nomeMes = m => { if (!m) return ''; const [a, mm] = m.split('-'); return ['jan','fev','mar','abr','mai','jun','jul','ago','set','out','nov','dez'][+mm-1] + '/' + a; };
 const gestao = () => S.perfil === 'gestao';
 const ativo = c => ATIVOS.includes(c.status);
+// Reparo com serviço concluído pela gestão, só esperando a filial confirmar: sai da lista "Em aberto".
+const concluidoGestao = c => c.tipo === 'Reparo' && c.status === 'Separado';
 let _uid = 0;
 
 function rotulo(st, tipo){
+  if (st === 'Aguardando orçamento') return 'Aguardando resposta';
   if (tipo === 'Reparo') {
     if (st === 'Em separação') return 'Em execução';
     if (st === 'Separado') return 'Serviço concluído';
@@ -396,6 +401,25 @@ async function executar(acao, p, depois){
   } catch (e) { toast(e.message, true); return false; }
 }
 
+// Salvamento rápido: muda a tela na hora e grava na planilha em segundo plano.
+// Enquanto houver gravação pendente, as atualizações automáticas não sobrescrevem a tela.
+S.pend = 0;
+const livre = () => !S.pend;
+function executarRapido(acao, p, aplicar){
+  const c = S.d.chamados.find(x => x.id === p.id);
+  if (!c) return executar(acao, p);
+  aplicar(c);
+  S.pend++; fecharModal(); render(); if (S.detId) renderDetalhe();
+  toast('Salvo ✓');
+  chamar(acao, p, true)
+    .then(j => { S.pend--; if (livre()) { S.d = j; render(); if (S.detId) renderDetalhe(); } })
+    .catch(e => {
+      S.pend--; toast('Não consegui salvar ' + p.id + ': ' + e.message + ' Confira e tente de novo.', true);
+      chamar('dados', null, true).then(j => { if (livre()) { S.d = j; render(); if (S.detId) renderDetalhe(); } }).catch(() => {});
+    });
+  return true;
+}
+
 // ---------- fotos (reduz no celular antes de enviar)
 async function reduzir(file){
   const url = URL.createObjectURL(file);
@@ -447,7 +471,7 @@ async function iniciar(){
   const s = lerGuardado('gerberPedidos2'), dc = lerGuardado('gerberDados2');
   if (s && dc) {
     Object.assign(S, s); S.d = dc; mostrarApp();
-    chamar('dados', null, true).then(j => { S.d = j; if (!(S.aba === 'novo' && S.novo.tipo)) render(); if (S.detId) renderDetalhe(); })
+    chamar('dados', null, true).then(j => { if (!livre()) return; S.d = j; if (!(S.aba === 'novo' && S.novo.tipo)) render(); if (S.detId) renderDetalhe(); })
       .catch(e => { if (/senha/i.test(e.message)) { guardar('gerberPedidos2', null); guardar('gerberDados2', null); location.reload(); } });
   } else if (s) {
     Object.assign(S, s); if (await entrar(true)) return;
@@ -485,7 +509,8 @@ $('#btSair').onclick = () => { guardar('gerberPedidos2', null); guardar('gerberD
 $('#btAtualizar').onclick = async () => { try { S.d = await chamar('dados'); if (S.aba !== 'novo') render(); if (S.detId) renderDetalhe(); toast('Atualizado.'); } catch (e) { toast(e.message, true); } };
 setInterval(async () => {
   if (!S.d || document.hidden || S.aba === 'novo' || $('#modal').style.display === 'flex' || $('#det').style.display === 'flex') return;
-  try { S.d = await chamar('dados', null, true); render(); } catch (e) {}
+  if (!livre()) return;
+  try { const j = await chamar('dados', null, true); if (livre()) { S.d = j; render(); } } catch (e) {}
 }, 120000);
 
 // ---------- abas
@@ -692,20 +717,24 @@ function cardChamado(c){
 
 // ================= GESTÃO: FILA DE CHAMADOS =================
 const GRUPOS = {
-  abertos:['Em aberto', c => ativo(c)],
+  abertos:['Em aberto', c => ativo(c) && !concluidoGestao(c)],
   'Pendente':['Pendentes (não vistos)', c => c.status === 'Pendente'],
   'Visto':['Vistos, sem ação', c => c.status === 'Visto'],
-  'Aguardando orçamento':['Aguardando orçamento', c => c.status === 'Aguardando orçamento'],
+  'Aguardando orçamento':['Aguardando resposta', c => c.status === 'Aguardando orçamento'],
   'Em compra':['Em compra', c => c.status === 'Em compra'],
   'Em separação':['Em separação / execução', c => c.status === 'Em separação'],
-  'Separado':['Separados (aguardando saída)', c => c.status === 'Separado'],
+  'Separado':['Separados (aguardando saída)', c => c.status === 'Separado' && !concluidoGestao(c)],
   'Em trânsito':['Em trânsito 🚗', c => c.status === 'Em trânsito'],
   'Pendência na entrega':['Pendência na entrega', c => c.status === 'Pendência na entrega'],
   atrasados:['Atrasados', c => prazoInfo(c).atrasado],
+  concluidos:['Serviço concluído (aguardando filial)', c => concluidoGestao(c)],
   'Entregue':['Entregues', c => c.status === 'Entregue'],
   'Cancelado':['Cancelados', c => c.status === 'Cancelado'],
   todos:['Todos', () => true]
 };
+
+// Grupos que ficam fora da visão de pedidos em andamento
+const FECHADOS = ['concluidos','Entregue','Cancelado','todos'];
 
 function viewFila(){
   const d = S.d, b = semAcento(F.busca);
@@ -714,11 +743,14 @@ function viewFila(){
     .filter(c => !F.unidade || c.unidade === F.unidade)
     .filter(c => !F.prio || c.prioridade === F.prio)
     .filter(c => !b || semAcento([c.id, c.resumo, c.solicitante, c.local, c.descricao, c.categoria].join(' ')).includes(b));
-  if (!['Entregue','Cancelado','todos'].includes(F.grupo)) {
+  if (!FECHADOS.includes(F.grupo)) {
     lista.sort((x, y) => (prazoInfo(y).atrasado - prazoInfo(x).atrasado) || ((y.prioridade === 'Urgente') - (x.prioridade === 'Urgente')) || (x.aberto_em < y.aberto_em ? -1 : 1));
   }
   const cont = k => d.chamados.filter(GRUPOS[k][1]).filter(c => !F.unidade || c.unidade === F.unidade).length;
-  return topo + `<div class="chips" data-ctx="fila">${Object.keys(GRUPOS).map(k => { const n = cont(k); return (n || ['abertos','todos','Pendente'].includes(k) || F.grupo === k) ? `<button data-g="${esc(k)}" class="${F.grupo === k ? 'on' : ''}">${GRUPOS[k][0]} (<b>${n}</b>)</button>` : ''; }).join('')}</div>
+  const chip = k => { const n = cont(k); return (n || ['abertos','todos','Pendente','Entregue'].includes(k) || F.grupo === k) ? `<button data-g="${esc(k)}" class="${F.grupo === k ? 'on' : ''}">${GRUPOS[k][0]} (<b>${n}</b>)</button>` : ''; };
+  const ks = Object.keys(GRUPOS);
+  return topo + `<div class="chips" data-ctx="fila"><span class="chips-tit">Em andamento</span>${ks.filter(k => !FECHADOS.includes(k)).map(chip).join('')}</div>
+  <div class="chips chips-fim" data-ctx="fila"><span class="chips-tit">Concluídos</span>${ks.filter(k => FECHADOS.includes(k)).map(chip).join('')}</div>
   <div class="filtros">
     <select id="fUn"><option value="">Todas as filiais</option>${d.unidades.map(u => `<option ${F.unidade === u ? 'selected' : ''}>${esc(u)}</option>`).join('')}</select>
     <select id="fPrio"><option value="">Toda prioridade</option><option ${F.prio === 'Urgente' ? 'selected' : ''}>Urgente</option><option ${F.prio === 'Normal' ? 'selected' : ''}>Normal</option></select>
@@ -747,10 +779,10 @@ function viewGeral(){
   return `<div class="kpis">
     ${kp(c('Pendente'), 'Pendentes — ninguém viu ainda', true, 'Pendente')}
     ${kp(c('Visto'), 'Vistos, sem ação', true, 'Visto')}
-    ${kp(c('Aguardando orçamento'), 'Aguardando orçamento', false, 'Aguardando orçamento')}
+    ${kp(c('Aguardando orçamento'), 'Aguardando resposta', false, 'Aguardando orçamento')}
     ${kp(c('Em compra'), 'Em compra', false, 'Em compra')}
     ${kp(c('Em separação'), 'Em separação / execução', false, 'Em separação')}
-    ${kp(c('Separado'), 'Separados, aguardando saída', false, 'Separado')}
+    ${kp(abertos.filter(x => x.status === 'Separado' && !concluidoGestao(x)).length, 'Separados, aguardando saída', false, 'Separado')}
     ${kp(c('Em trânsito'), 'Em trânsito no BYD 🚗', false, 'Em trânsito')}
     ${kp(c('Pendência na entrega'), 'Pendência na entrega', true, 'Pendência na entrega')}
     ${kp(atrasados.length, 'Atrasados (passou o prazo)', true, 'atrasados')}
@@ -758,7 +790,7 @@ function viewGeral(){
     ${kp(baixos.length, 'Itens no estoque mínimo', true)}
   </div>
   <div class="card"><h3>Chamados em aberto por filial</h3><div class="tw"><table>
-    <thead><tr><th>Filial</th>${cols.map(s => `<th class="num">${esc(s)}</th>`).join('')}<th class="num">Total</th></tr></thead>
+    <thead><tr><th>Filial</th>${cols.map(s => `<th class="num">${esc(s === 'Aguardando orçamento' ? 'Aguardando resposta' : s)}</th>`).join('')}<th class="num">Total</th></tr></thead>
     <tbody>${d.unidades.map(u => { const lu = abertos.filter(x => x.unidade === u); return `<tr><td><b>${esc(u)}</b></td>${cols.map(s => { const n = lu.filter(x => x.status === s).length; return `<td class="num">${n || '<span class="muted">–</span>'}</td>`; }).join('')}<td class="num"><b>${lu.length}</b></td></tr>`; }).join('')}</tbody>
   </table></div></div>
   <div class="card"><h3>Desempenho de atendimento (últimos 90 dias)</h3><div class="tw"><table>
@@ -776,7 +808,9 @@ async function abrirDetalhe(id){
   S.detId = id; renderDetalhe(); $('#det').style.display = 'flex';
   const c = S.d.chamados.find(x => x.id === id);
   if (gestao() && c && c.status === 'Pendente') {
-    try { S.d = await chamar('marcarVisto', {id}, true); render(); if (S.detId === id) renderDetalhe(); } catch (e) {}
+    c.status = 'Visto'; c.visto_por = c.visto_por || (S.d.usuario && S.d.usuario.nome) || ''; S.pend++; render(); renderDetalhe();
+    try { const j = await chamar('marcarVisto', {id}, true); S.pend--; if (livre()) { S.d = j; render(); if (S.detId === id) renderDetalhe(); } }
+    catch (e) { S.pend--; }
   }
 }
 
@@ -824,7 +858,7 @@ function acoesDetalhe(c){
     if (at) {
       if (c.status !== 'Em separação') h += bt('mv:Em separação', rep ? 'Em execução' : 'Em separação');
       if (c.status !== 'Em compra') h += bt('mv:Em compra', 'Em compra');
-      if (c.status !== 'Aguardando orçamento') h += bt('mv:Aguardando orçamento', 'Aguardando orçamento');
+      if (c.status !== 'Aguardando orçamento') h += bt('mv:Aguardando orçamento', 'Aguardando resposta');
       if (c.status !== 'Separado') h += bt('mv:Separado', rep ? 'Serviço concluído' : 'Separado p/ entrega', 'ok');
       h += bt('mv:Em trânsito', c.status === 'Em trânsito' ? '🚗 Atualizar entrega' : (rep ? '🚗 Equipe a caminho' : '🚗 Saiu no BYD'), 'ok');
       if (c.status === 'Aguardando orçamento' || c.orcamento_valor) {
@@ -918,7 +952,13 @@ function acaoDetalhe(x){
     return abrirModal(rotulo(alvo, c.tipo), sub, campos, 'Salvar', v => {
       const p = {id:c.id, status:alvo, obs:v.obs, entregador:v.entregador, orcamento_valor:v.orcamento_valor, orcamento_obs:v.orcamento_obs, baixas:{}};
       Object.keys(v).forEach(k => { if (k.startsWith('baixa_')) p.baixas[k.slice(6)] = v[k]; });
-      executar('mover', p);
+      if (alvo === 'Separado' || alvo === 'Em trânsito') return executar('mover', p);
+      executarRapido('mover', p, ch => {
+        ch.status = alvo;
+        if (v.entregador) ch.entregador = v.entregador;
+        if (v.orcamento_valor) ch.orcamento_valor = v.orcamento_valor;
+        if (v.orcamento_obs) ch.orcamento_obs = v.orcamento_obs;
+      });
     });
   }
   if (tipo === 'orc') {
@@ -1241,7 +1281,7 @@ function analisar(){
   // 7) chamados parados
   d.chamados.filter(ativo).forEach(c => {
     const ref = new Date(c.atualizado_em || c.aberto_em).getTime(), dias = Math.floor((agora - ref) / DIA);
-    const regra = {'Visto':[2,'visto e sem ação'], 'Separado':[2,'separado e ainda não saiu'], 'Em trânsito':[2,'em trânsito e a filial não confirmou'], 'Pendência na entrega':[1,'com pendência de entrega sem resposta'], 'Aguardando orçamento':[5,'aguardando orçamento']}[c.status];
+    const regra = {'Visto':[2,'visto e sem ação'], 'Separado':[2,'separado e ainda não saiu'], 'Em trânsito':[2,'em trânsito e a filial não confirmou'], 'Pendência na entrega':[1,'com pendência de entrega sem resposta'], 'Aguardando orçamento':[5,'aguardando resposta']}[c.status];
     if (regra && dias >= regra[0]) add({tipo:'parado', nivel:'info', id:c.id, unidade:c.unidade, t:ref,
       titulo:`${c.id} parado há ${dias} dias`, txt:`${c.unidade} · ${c.resumo} — ${regra[1]}.`});
   });
